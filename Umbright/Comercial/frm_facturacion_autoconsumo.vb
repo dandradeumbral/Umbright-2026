@@ -1,5 +1,6 @@
 ﻿Imports System.Text
-
+Imports System.Net.Http
+Imports Newtonsoft.Json
 Public Class frm_facturacion_autoconsumo
 
 
@@ -423,36 +424,66 @@ Public Class frm_facturacion_autoconsumo
         Ods.Tables("estados").DefaultView.RowFilter = ls_filtro
     End Sub
 
+    Private Function ObtenerBodegasFacturar(ByVal empresa As String, ByVal usuario As String) As DataTable
+        ' LA url la guardamos en app config
+        Dim url As String = System.Configuration.ConfigurationManager.AppSettings("UrlFlujoBodegas")
+        Dim dt As DataTable = Nothing
+
+        ' Necesario para conectarnos por https
+        System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12
+
+        Using http As New HttpClient()
+            http.Timeout = TimeSpan.FromSeconds(60)
+
+            Dim body As String = JsonConvert.SerializeObject(New With {.Usuario = usuario, .Empresa = empresa})
+
+            Using content As New StringContent(body, Encoding.UTF8, "application/json")
+                Dim resp As HttpResponseMessage = http.PostAsync(url, content).GetAwaiter().GetResult()
+                Dim json As String = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult().Trim()
+
+                If Not resp.IsSuccessStatusCode Then
+                    Throw New Exception("El flujo respondió " & CInt(resp.StatusCode) & ": " & json)
+                End If
+
+                ' Si hay bodegas el flujo devuelve un arreglo; si no, devuelve {"mensaje": "No se encontraron Bodegas para Facturar, Favor Verificar"}
+                If json.StartsWith("[") Then
+                    dt = JsonConvert.DeserializeObject(Of DataTable)(json)
+                End If
+            End Using
+        End Using
+
+        If dt Is Nothing Then
+            dt = New DataTable()
+        End If
+
+        If Not dt.Columns.Contains("ValueComboBox") Then
+            dt.Columns.Add("ValueComboBox", GetType(String))
+        End If
+
+        If Not dt.Columns.Contains("DisplayCombobox") Then
+            dt.Columns.Add("DisplayCombobox", GetType(String))
+        End If
+
+        Return dt
+    End Function
+
     Private Sub llenar_combos()
         Dim otrans As New Transaccional.Conexion("FlexLine")
         Dim dt As DataTable
         Dim lsSQL As String
         Dim otabla As DataTable
-        Dim ClsGen As New ClasesGenerales.General
-
 
         Try
-
             otrans.open()
 
-
-            'If gs_empresa.ToUpper = "VINOTECA" Then
             lsSQL = "pa_sel_um_gen_cod_faccosto '" & gs_empresa & "'"
             otabla = otrans.Obtiene(lsSQL)
-            'Else
-            '    lsSQL = "pa_sel_um_gen_tabcod null,'gen_fact_costo','" & gs_empresa & "'"
-            '    otabla = otrans.Obtiene(lsSQL)
-            '    otabla.DefaultView.RowFilter = "texto like '%" & psTipoEspecifico & "%'"
-            'End If
-
 
             otabla.TableName = "cod_cliente"
             Ods.Tables.Add(otabla.Copy)
             Me.cmb_cliente_faccosto.DisplayMember = "descripcion"
             Me.cmb_cliente_faccosto.ValueMember = "codigo"
             Me.cmb_cliente_faccosto.DataSource = Ods.Tables("cod_cliente").DefaultView
-
-
 
             Me.txt_usuario_opera_memo.Text = gs_nombre_usuario
 
@@ -465,11 +496,7 @@ Public Class frm_facturacion_autoconsumo
             Me.cmb_solicitantes.ValueMember = "usuario"
             Me.cmb_solicitantes.DisplayMember = "nombre"
 
-
-
-            ' lsSQL = "CALL pa_sel_um_pg_estados_fc (12)"
             lsSQL = "pa_sel_um_gen_fc_estados"
-
             dt = otrans.Obtiene(lsSQL)
             dt.TableName = "estados"
             Ods.Tables.Add(dt.Copy)
@@ -479,9 +506,6 @@ Public Class frm_facturacion_autoconsumo
             Me.cmb_estado_solicitud.ValueMember = "cod_estado"
             Me.cmb_estado_solicitud.DisplayMember = "estado"
 
-
-
-
             'INICIO RUBROS
             lsSQL = "pa_sel_um_gen_tabcod_Rubro '" & gs_empresa & "'"
             dt = otrans.Obtiene(lsSQL)
@@ -490,32 +514,25 @@ Public Class frm_facturacion_autoconsumo
             Me.cmb_rubro.DisplayMember = "codigo"
             'FIN RUBROS
 
-
             'INICIO ccosto
             lsSQL = "pa_sel_um_gen_tabcod NULL,'CON_CCOSTO','" & gs_empresa & "'"
             dt = otrans.Obtiene(lsSQL)
             dt.TableName = "CON_CCOSTO"
             Ods.Tables.Add(dt.Copy)
-            'FIN ccosto
-
 
             'Inicio marca
             lsSQL = "pa_sel_um_gen_tabcod NULL,'CON_MARCA','" & gs_empresa & "'"
             dt = otrans.Obtiene(lsSQL)
             dt.TableName = "CON_MARCA"
             Ods.Tables.Add(dt.Copy)
-            'FIN ccosto
 
             'Inicio GASTO
             lsSQL = "pa_sel_um_gen_tabcod NULL,'CON_A&P','" & gs_empresa & "'"
             dt = otrans.Obtiene(lsSQL)
             dt.TableName = "CON_ITEM"
             Ods.Tables.Add(dt.Copy)
-            'FIN GASTO
-
 
             '(c) 20241129
-
             lsSQL = "pa_var_um_canales"
             dt = otrans.Obtiene(lsSQL)
             dt.TableName = "canales"
@@ -525,31 +542,29 @@ Public Class frm_facturacion_autoconsumo
             Me.cmbCanal.ValueMember = "texto4"
             Me.cmbCanal.DisplayMember = "texto4"
 
+            '(c) 20261202 Bodegas se  llena en base al usuario, se envia mediante un flujo accion http
+            Try
+                dt = ObtenerBodegasFacturar(gs_empresa, gs_usuario)
+                dt.TableName = "bodegas_facturar"
 
-            '(c) 20250610
+                If dt.Rows.Count = 0 Then
+                    MessageBox.Show("No se encontraron Bodegas para Facturar, Favor Verificar", "Informacion", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                End If
 
+                Ods.Tables.Add(dt.Copy)
 
-            lsSQL = "exec pa_um_sel_sg_usuario_empresas_tekne_av '" & gs_empresa & "','" & gs_cuenta_usuario & "','Ventas_BodegaPedido'"
-            dt = ClsGen.selectQuery("RegionalDBintOut", lsSQL)
-            dt.TableName = "bodegas_facturar"
-
-            If dt.Rows.Count = 0 Then
-                MessageBox.Show("No se encontraron Bodegas para Facturar, Favor Verificar", "Informacion", MessageBoxButtons.OK, MessageBoxIcon.Information)
-            End If
-
-            Ods.Tables.Add(dt.Copy)
-
-            Me.cmbBodega.DataSource = Ods.Tables("bodegas_facturar").DefaultView
-            Me.cmbBodega.ValueMember = "ValueComboBox"
-            Me.cmbBodega.DisplayMember = "ValueComboBox"
-
-
+                Me.cmbBodega.DataSource = Ods.Tables("bodegas_facturar").DefaultView
+                Me.cmbBodega.ValueMember = "ValueComboBox"
+                Me.cmbBodega.DisplayMember = "ValueComboBox"
+            Catch exBod As Exception
+                MessageBox.Show("No se pudieron cargar las bodegas: " & exBod.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            End Try
 
         Catch ex As Exception
+            MessageBox.Show("Error en llenar_combos: " & ex.Message & vbCrLf & ex.StackTrace)
         Finally
             otrans.close()
             otrans = Nothing
-            ClsGen = Nothing
         End Try
 
     End Sub
@@ -2216,6 +2231,10 @@ Public Class frm_facturacion_autoconsumo
         Catch ex As Exception
 
         End Try
+    End Sub
+
+    Private Sub cmbBodega_SelectedIndexChanged(sender As Object, e As EventArgs) Handles cmbBodega.SelectedIndexChanged
+
     End Sub
 End Class
 
